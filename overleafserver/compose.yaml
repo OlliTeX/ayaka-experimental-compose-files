@@ -1,0 +1,737 @@
+# =============================================================================
+#  Overleaf server (Ayaka-Experimental build) — main application service
+#
+#  CONVENTIONS USED IN THIS FILE (self-explaining config):
+#    - Each section starts with a banner explaining what the group is for and
+#      linking to the matching section of the official docs.
+#    - Each setting has a comment above explaining what it does.
+#    - The upstream/toolkit DEFAULT is shown as a commented-out example line.
+#    - The active line below shows our value; if it equals the default, the
+#      active line documents that we deliberately keep/restate the default.
+#    - SECRETS and DERIVED values (URLs composed from other variables) live in
+#      ../.env — the single source of truth for this stack. This file only
+#      references them via ${...}; it contains no secrets of its own.
+#
+#  Docs: https://ayakaleaf-pro.ayaka.space/on-premises/configuration/overleaf-toolkit
+#  Source of the image: /docker/git/ayaka-experimental
+# =============================================================================
+
+services:
+  overleafserver:
+    # ---- container basics -------------------------------------------------
+    # Application image; version pinned via OVERLEAF_IMAGE in ../.env.
+    image: ${OVERLEAF_IMAGE}
+    # Stable names on the shared `overleaf-network` so sibling services
+    # (nginx, git-bridge, mongo, redis, seaweedfs) can resolve each other.
+    container_name: overleafserver
+    hostname: overleafserver
+    # Auto-restart on crash and on host reboot.
+    restart: always
+
+    # ---- volumes ---------------------------------------------------------
+    volumes:
+      # Project data + database-independent state (persists across recreates).
+      - ./data:/var/lib/overleaf
+      # Application logs.
+      - ./log:/var/log/overleaf
+      # Docker socket: required for SANDBOXED COMPILES / TYPST / conversions,
+      # which spawn sibling containers (TeX Live, Typst, png2pdf, pandoc) via
+      # the host daemon. See the "Sandboxed Compiles" section below.
+      - /var/run/docker.sock:/var/run/docker.sock
+
+    networks:
+      - overleaf-network
+
+    # ---- healthcheck -----------------------------------------------------
+    # curl the site; generous start_period because first boot migrates MongoDB.
+    healthcheck:
+      test: bash -c "curl  -fsI --connect-timeout 10 http://localhost || exit 1"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 600s
+
+    environment:
+
+      ###########################################################################
+      #  SITE IDENTITY & BRANDING
+      #  Docs: .../overleaf-toolkit/branding  +  .../overleaf-toolkit/external-url
+      #  Display name, title, footers and support text for this deployment.
+      #  Values come from ../.env (Branding section).
+      ###########################################################################
+
+      # Product name used in the header and page title.
+      # Default (toolkit seed): "Ayakalea"
+      # OVERLEAF_APP_NAME: "Ayakalea"
+      OVERLEAF_APP_NAME: ${OVERLEAF_APP_NAME}
+
+      # Canonical public URL of the instance (behind the nginx TLS proxy).
+      # Default: unset (derived from request); must be set for links/emails.
+      # OVERLEAF_SITE_URL: https://overleaf.example.com
+      OVERLEAF_SITE_URL: ${OVERLEAF_SITE_URL}
+
+      # ---- proxy behaviour (the nginx TLS proxy terminates TLS upstream) ----
+      # Docs: .../overleaf-toolkit/tls-proxy
+      # Trust X-Forwarded-* headers from the proxy (client IP, protocol).
+      # Default: false. Must be true behind the nginx TLS proxy.
+      # OVERLEAF_BEHIND_PROXY: false
+      OVERLEAF_BEHIND_PROXY: true
+      # Mark session cookies Secure (HTTPS-only). Default: false; the toolkit
+      # sets it automatically when its nginx proxy is enabled — we state it
+      # explicitly because our nginx lives outside this compose project.
+      # OVERLEAF_SECURE_COOKIE: false
+      OVERLEAF_SECURE_COOKIE: true
+
+      # Text shown in the navbar next to the logo.
+      # Default: unset (falls back to OVERLEAF_APP_NAME).
+      # OVERLEAF_NAV_TITLE: unset
+      OVERLEAF_NAV_TITLE: ${OVERLEAF_NAV_TITLE}
+
+      # Hide the "Powered by Overleaf" link in the footer. Default: false.
+      # NAV_HIDE_POWERED_BY: false
+      NAV_HIDE_POWERED_BY: true
+
+      # Custom navbar entry (this build's feature): link out to the data-provider.
+      # Default: unset.
+      # NAV_DS_NAME: unset
+      # NAV_DS_NAME_LINK: unset
+      NAV_DS_NAME: ${NAV_DS_NAME}
+      NAV_DS_NAME_LINK: ${NAV_DS_NAME_LINK}
+
+      # HTML block shown on the login page (support wiki, logo, ...).
+      # Default: unset.
+      # OVERLEAF_LOGIN_SUPPORT_TEXT: unset
+      OVERLEAF_LOGIN_SUPPORT_TEXT: ${OVERLEAF_LOGIN_SUPPORT_TEXT}
+      # Intro text under the "Log in" heading (login-register module view).
+      # Default: unset (nothing rendered). Copy lives in ../.env.
+      # OVERLEAF_LOGIN_INTRO_TEXT: unset
+      OVERLEAF_LOGIN_INTRO_TEXT: ${OVERLEAF_LOGIN_INTRO_TEXT}
+
+      # Show the "this instance is not supported by Overleaf" warning banner.
+      # Default: true on CE builds. We ship our own footer branding instead.
+      # SHOW_UNSUPPORT_WARNING: true
+      SHOW_UNSUPPORT_WARNING: false
+
+      # Left/right footer link lists (JSON arrays of {text, url}).
+      # Default: '[]'
+      # OVERLEAF_LEFT_FOOTER: '[]'
+      # OVERLEAF_RIGHT_FOOTER: '[]'
+      OVERLEAF_LEFT_FOOTER: ${OVERLEAF_LEFT_FOOTER}
+      OVERLEAF_RIGHT_FOOTER: ${OVERLEAF_RIGHT_FOOTER}
+
+      # Header logo (light/dark variants). Default: unset (text title only).
+      # OVERLEAF_HEADER_IMAGE_URL_LIGHT: http://somewhere.com/logo-light.png
+      # OVERLEAF_HEADER_IMAGE_URL_DARK: http://somewhere.com/logo-dark.png
+      # Header logo (single variant, legacy).
+      # OVERLEAF_HEADER_IMAGE_URL: unset
+      OVERLEAF_HEADER_IMAGE_URL: ${OVERLEAF_HEADER_IMAGE_URL}
+
+      # Link to an external status page shown in the footer/help area.
+      # Default: unset.
+      # OVERLEAF_STATUS_PAGE_URL: https://status.example.com
+
+      # Banner message shown site-wide during maintenance.
+      # Default: unset.
+      # OVERLEAF_MAINTENANCE_MESSAGE: Maintenance in progress
+      # OVERLEAF_MAINTENANCE_MESSAGE_HTML: <b>rich HTML variant</b>
+
+      # Localization (docs: .../overleaf-toolkit/localization)
+      # Default: en.
+      # LANG: en
+      # OVERLEAF_SITE_LANGUAGE: en
+
+      ###########################################################################
+      #  AUTHENTICATION (OIDC)
+      #  Docs: .../overleaf-toolkit/authentication
+      #  All values (incl. the derived endpoint URLs) live in ../.env, section
+      #  "OIDC". Default: EXTERNAL_AUTH=none (local e-mail/password login).
+      ###########################################################################
+
+      # Authentication backend: none | oidc | saml | ldap
+      # Single source of truth: ../.env (OIDC section sets EXTERNAL_AUTH=oidc).
+      # EXTERNAL_AUTH: none
+      EXTERNAL_AUTH: ${EXTERNAL_AUTH}
+      OVERLEAF_OIDC_PROVIDER_ID: oidc
+      OVERLEAF_OIDC_ISSUER: ${OVERLEAF_OIDC_ISSUER}
+      # Derived in ../.env from OVERLEAF_OIDC_ISSUER (Keycloak endpoints):
+      OVERLEAF_OIDC_AUTHORIZATION_URL: ${OVERLEAF_OIDC_AUTHORIZATION_URL}
+      OVERLEAF_OIDC_TOKEN_URL: ${OVERLEAF_OIDC_TOKEN_URL}
+      # Name must match what the app reads: OVERLEAF_OIDC_USER_INFO_URL
+      # (underscore). The old OVERLEAF_OIDC_USERINFO_URL name was silently
+      # ignored and crash-looped the web process on OIDC callbacks.
+      OVERLEAF_OIDC_USER_INFO_URL: ${OVERLEAF_OIDC_USER_INFO_URL}
+      OVERLEAF_OIDC_LOGOUT_URL: ${OVERLEAF_OIDC_LOGOUT_URL}
+      # Label of the "Log in with ..." button on the login page.
+      OVERLEAF_OIDC_IDENTITY_SERVICE_NAME: ${OVERLEAF_OIDC_IDENTITY_SERVICE_NAME}
+      OVERLEAF_OIDC_CLIENT_ID: ${OVERLEAF_OIDC_CLIENT_ID}
+      OVERLEAF_OIDC_CLIENT_SECRET: ${OVERLEAF_OIDC_CLIENT_SECRET}
+      # Pull fresh profile attributes (name, email) from the IdP on each login.
+      # Default: false.
+      # OVERLEAF_OIDC_UPDATE_USER_DETAILS_ON_LOGIN: false
+      OVERLEAF_OIDC_UPDATE_USER_DETAILS_ON_LOGIN: true
+      # Admin determination: users whose `email` claim matches the value below
+      # are granted admin rights. Default: unset (first user wins / OIDC unset).
+      # OVERLEAF_OIDC_IS_ADMIN_FIELD: unset
+      OVERLEAF_OIDC_IS_ADMIN_FIELD: email
+      OVERLEAF_OIDC_IS_ADMIN_FIELD_VALUE: ${OVERLEAF_OIDC_IS_ADMIN_FIELD_VALUE}
+
+      # Mask/hide the local username+password login form entirely.
+      # Default: false. With OIDC active we still leave local login available
+      # as a break-glass path for the admin account.
+      # ENABLE_LOCAL_LOGIN_MASK: false
+      # ENABLE_LOCAL_LOGIN_MASK: false
+
+      # ---- available auth knobs (all unused in this deployment) ----
+
+      # SECRET: signs session cookies. Default: app-internal fallback —
+      # without a stable secret every container recreation logs all users out.
+      # Generate: openssl rand -hex 32. Kept unset here deliberately.
+      # OVERLEAF_SESSION_SECRET: unset
+      OVERLEAF_SESSION_SECRET: ${OVERLEAF_SESSION_SECRET}
+
+      # Public access / registration / invite policy (all default false).
+      # OVERLEAF_ALLOW_PUBLIC_ACCESS: false
+      # OVERLEAF_ALLOW_PUBLIC_REGISTRATION: true   # toolkit seed default
+      # OVERLEAF_RESTRICT_INVITES_TO_EXISTING_ACCOUNTS: false
+      # OVERLEAF_DISABLE_LOCAL_LOGIN: false          # hide password login (OIDC-only)
+      # OVERLEAF_DISABLE_LINK_SHARING: false        # hide public link sharing
+
+      # Local password restrictions (docs: .../authentication/password-restrictions)
+      # OVERLEAF_PASSWORD_VALIDATION_MIN_LENGTH: 8
+      # OVERLEAF_PASSWORD_VALIDATION_MAX_LENGTH: 100
+      # OVERLEAF_PASSWORD_VALIDATION_PATTERN: unset
+      # Have I been pwned? check for local passwords:
+      # HAVE_I_BEEN_PWNED_ENABLED: false
+      # HAVE_I_BEEN_PWNED_URL: https://api.pwnedpasswords.com
+
+      # reCAPTCHA on signup/login (docs: .../authentication/recaptcha)
+      # RECAPTCHA_SITE_KEY: unset
+      # RECAPTCHA_SECRET_KEY: unset
+      # RECAPTCHA_ENDPOINT: https://www.google.com/recaptcha/api.js
+
+      # Alternative auth backends (we use OIDC above; examples of the shape):
+      # SAML: OVERLEAF_SAML_ENTRYPOINT, OVERLEAF_SAML_IDP_CERT, OVERLEAF_SAML_ISSUER,
+      #       OVERLEAF_SAML_EMAIL_FIELD, OVERLEAF_SAML_IS_ADMIN_FIELD[_VALUE], ...
+      # LDAP: OVERLEAF_LDAP_URL, OVERLEAF_LDAP_SEARCH_BASE, OVERLEAF_LDAP_SEARCH_FILTER,
+      #       OVERLEAF_LDAP_BIND_DN, OVERLEAF_LDAP_BIND_CREDENTIALS, OVERLEAF_LDAP_EMAIL_ATT, ...
+
+      ###########################################################################
+      #  DATABASE (MongoDB) & CACHE (Redis)
+      #  Docs: .../overleaf-toolkit/redis
+      #  Hosts resolved via the shared `overleaf-network`; derived connection
+      #  strings are composed in ../.env.
+      ###########################################################################
+
+      # Full connection string. Default: mongodb://127.0.0.1/overleaf (local).
+      # Derived in ../.env: mongodb://${MONGODB_HOST}/sharelatex
+      OVERLEAF_MONGO_URL: ${OVERLEAF_MONGO_URL}
+
+      # Redis endpoint used for queues/pubsub. Default: 127.0.0.1:6379 (local).
+      # REDIS_HOST: 127.0.0.1
+      # REDIS_PORT: 6379
+      REDIS_HOST: ${REDIS_HOST}
+      REDIS_PORT: ${REDIS_PORT}
+      # Derived in ../.env: same value as REDIS_HOST (web-app client setting).
+      OVERLEAF_REDIS_HOST: ${OVERLEAF_REDIS_HOST}
+
+      ###########################################################################
+      #  GIT BRIDGE / VERSION HISTORY
+      #  Docs: .../overleaf-toolkit/integrations (git bridge)
+      #  The git-bridge container serves git clone/pull/push of projects; the
+      #  v1 history API backs "Version History" in the editor.
+      ###########################################################################
+
+      # Enable the git bridge integration. Default: false.
+      # GIT_BRIDGE_ENABLED: false
+      GIT_BRIDGE_ENABLED: true
+      GIT_BRIDGE_HOST: ${GIT_BRIDGE_HOST}
+      GIT_BRIDGE_PORT: ${GIT_BRIDGE_PORT}
+      # Where the web app reaches the v1 history API.
+      # Default: http://127.0.0.1:3100 (in-process). Derived in ../.env from
+      # OVERLEAF_HOST + V1_HISTORY_PORT: http://${OVERLEAF_HOST}:${V1_HISTORY_PORT}/api
+      V1_HISTORY_URL: ${V1_HISTORY_URL}
+
+      ###########################################################################
+      #  E-MAIL DELIVERY
+      #  Docs: .../overleaf-toolkit/email-delivery
+      #  Driver smtp (default) | mailgun | aws-ses | log.
+      #
+      #  We relay through the university mail proxy (account "uniproxy" in the
+      #  host's /etc/msmtprc): mailproxy.zfn.uni-bremen.de:465, implicit TLS,
+      #  NO AUTH — the proxy trusts senders by source IP (docker NAT makes the
+      #  container appear as the host). Host/port/secure live in ../.env.
+      ###########################################################################
+
+      OVERLEAF_ADMIN_EMAIL: ${OVERLEAF_ADMIN_EMAIL}
+      OVERLEAF_EMAIL_FROM_ADDRESS: ${OVERLEAF_EMAIL_FROM_ADDRESS}
+      OVERLEAF_EMAIL_SMTP_HOST: ${OVERLEAF_EMAIL_SMTP_HOST}
+      # Default: 587 (STARTTLS). Ours: 465 (implicit TLS), same as msmtprc.
+      # OVERLEAF_EMAIL_SMTP_PORT: 587
+      OVERLEAF_EMAIL_SMTP_PORT: ${OVERLEAF_EMAIL_SMTP_PORT}
+      # Default: false. Ours: true (port 465 => implicit TLS), same as the
+      # msmtprc account (tls on, tls_starttls off).
+      # OVERLEAF_EMAIL_SMTP_SECURE: false
+      OVERLEAF_EMAIL_SMTP_SECURE: ${OVERLEAF_EMAIL_SMTP_SECURE}
+      # Auth credentials: MUST stay UNSET for the mailproxy (auth off in
+      # /etc/msmtprc). Gotcha: server-ce/config/settings.js enables nodemailer
+      # auth whenever these vars are *set* — an empty value still triggers an
+      # AUTH attempt with empty creds. Both lines below must carry real values
+      # together (../.env): the authenticated route (smtp.uni-bremen.de) relays
+      # to external domains; the IP-trusted mailproxy route must keep them unset.
+      OVERLEAF_EMAIL_SMTP_USER: ${OVERLEAF_EMAIL_SMTP_USER}
+      OVERLEAF_EMAIL_SMTP_PASS: ${OVERLEAF_EMAIL_SMTP_PASS}
+      # Default: false. Ours: false as well (restated for clarity).
+      # OVERLEAF_EMAIL_SMTP_IGNORE_TLS: false
+      OVERLEAF_EMAIL_SMTP_IGNORE_TLS: ${OVERLEAF_EMAIL_SMTP_IGNORE_TLS}
+      # Log all outgoing mail (also visible in the app logs). Default: false.
+      # OVERLEAF_EMAIL_SMTP_LOGGER: false
+      OVERLEAF_EMAIL_SMTP_LOGGER: true
+      # Free-text footer appended to every outgoing e-mail.
+      # Default: unset.
+      OVERLEAF_CUSTOM_EMAIL_FOOTER: ${OVERLEAF_CUSTOM_EMAIL_FOOTER}
+      # Skip the "please confirm your e-mail" confirmation step for signups.
+      # Default (CE): false; toolkit seed: true. We keep it disabled because
+      # accounts are provisioned via OIDC anyway.
+      # EMAIL_CONFIRMATION_DISABLED: false
+      EMAIL_CONFIRMATION_DISABLED: true
+
+      # ---- available mail knobs (all unused in this deployment) ----
+
+      # Transport driver: smtp (default, used above) | mailgun | aws-ses | log.
+      # OVERLEAF_EMAIL_DRIVER: smtp
+      # Alternative reply-to for outgoing mail. Default: unset.
+      # OVERLEAF_EMAIL_REPLY_TO: unset
+      # Reject untrusted TLS certificates: default true (we verify, via
+      # OVERLEAF_EMAIL_SMTP_IGNORE_TLS=false).
+      # OVERLEAF_EMAIL_SMTP_TLS_REJECT_UNAUTH: true
+      # AWS SES transport (only if OVERLEAF_EMAIL_DRIVER=aws-ses):
+      # OVERLEAF_EMAIL_AWS_SES_ACCESS_KEY_ID: unset
+      # OVERLEAF_EMAIL_AWS_SES_SECRET_KEY: unset
+      # OVERLEAF_EMAIL_AWS_SES_REGION: eu-west-1
+
+      ###########################################################################
+      #  S3 FILESTORE (project file storage)
+      #  Docs: .../overleaf-toolkit/s3
+      #  Backend s3 (default for CE is filesystem). Credentials and endpoint
+      #  live in ../.env, section "S3". Buckets are created by
+      #  ../0_create_s3_buckets.sh.
+      ###########################################################################
+
+      # Storage backend: filesystem (default) | s3
+      # OVERLEAF_FILESTORE_BACKEND: filesystem
+      OVERLEAF_FILESTORE_BACKEND: s3
+      # Bucket names. Defaults match these; restated for clarity.
+      OVERLEAF_FILESTORE_USER_FILES_BUCKET_NAME: overleaf-user-files
+      OVERLEAF_FILESTORE_TEMPLATE_FILES_BUCKET_NAME: overleaf-template-files
+      # SECRETs (in ../.env).
+      OVERLEAF_FILESTORE_S3_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      OVERLEAF_FILESTORE_S3_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      # Derived in ../.env: http://${S3_HOST}:${S3_PORT} (SeaweedFS, plaintext)
+      OVERLEAF_FILESTORE_S3_ENDPOINT: ${OVERLEAF_FILESTORE_S3_ENDPOINT}
+      # Required for SeaweedFS/MinIO-style endpoints (no virtual-host DNS).
+      # Default: false.
+      # OVERLEAF_FILESTORE_S3_PATH_STYLE: false
+      OVERLEAF_FILESTORE_S3_PATH_STYLE: "true"
+      # SeaweedFS ignores region; any value works. Default: us-east-1.
+      OVERLEAF_FILESTORE_S3_REGION: "us-east-1"
+
+      ###########################################################################
+      #  S3 HISTORY (project history blobs / chunks)
+      #  Same SeaweedFS endpoint as the filestore; separate buckets.
+      ###########################################################################
+
+      # History backend: filesystem (default) | s3
+      # OVERLEAF_HISTORY_BACKEND: filesystem
+      OVERLEAF_HISTORY_BACKEND: s3
+      OVERLEAF_HISTORY_PROJECT_BLOBS_BUCKET: overleaf-project-blobs
+      OVERLEAF_HISTORY_CHUNKS_BUCKET: overleaf-chunks
+      # SECRETs (in ../.env).
+      OVERLEAF_HISTORY_S3_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      OVERLEAF_HISTORY_S3_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      # Derived in ../.env: http://${S3_HOST}:${S3_PORT}
+      OVERLEAF_HISTORY_S3_ENDPOINT: ${OVERLEAF_HISTORY_S3_ENDPOINT}
+      OVERLEAF_HISTORY_S3_PATH_STYLE: "true"
+      OVERLEAF_HISTORY_S3_REGION: "us-east-1"
+
+      ###########################################################################
+      #  SANDBOXED COMPILES (TeX Live) & TYPST
+      #  Docs: .../overleaf-toolkit/sandboxed-compiles
+      #  Every compile runs in a sibling container spawned from the TeX Live
+      #  image(s) via the mounted docker socket. Image references are derived
+      #  in ../.env from TEX_LIVE_IMAGE + TEX_LIVE_EXTRA_TAG.
+      ###########################################################################
+
+      # Mark this as the PRO/CE-experimental build with sandboxed compiles.
+      SERVER_PRO: true
+      DOCKER_RUNNER: true
+
+      # Enable sibling containers for compiles. Default: false.
+      # SIBLING_CONTAINERS_ENABLED: false
+      SIBLING_CONTAINERS_ENABLED: true
+      # Where the app finds the docker socket inside its own container.
+      # Default: /var/run/docker.sock
+      DOCKER_SOCKET_PATH: /var/run/docker.sock
+
+      SANDBOXED_COMPILES: true
+      SANDBOXED_COMPILES_SIBLING_CONTAINERS: true
+
+      # WARNING: CHANGE DIR!!!!
+      # Host path bind-mounted into compile sibling containers (working dir).
+      # Must be host-visible; derived from COMPOSE_DIRECTORY in ../.env.
+      SANDBOXED_COMPILES_HOST_DIR: ${COMPILES_HOST_DIR}
+      COMPILES_HOST_DIR: ${COMPILES_HOST_DIR}
+
+      # png2pdf: CLSI's per-project cache dir must be host-visible so the
+      # png2pdf sibling container can bind-mount it (CLSI_CACHE_PATH inside
+      # the container == SANDBOXED_COMPILES_HOST_DIR_CACHE on the host,
+      # via the ./data -> /var/lib/overleaf mount)
+      CLSI_CACHE_PATH: /var/lib/overleaf/data/cache
+      SANDBOXED_COMPILES_HOST_DIR_CACHE: ${COMPILES_HOST_DIR_CACHE}
+      # Files below this size skip the png2pdf rasterisation. Default: unset.
+      PNG2PDF_MIN_FILE_SIZE_BYTES: 50000
+
+      # TeX Live images offered in the compiler dropdown.
+      # Default (toolkit): single image from TEXLIVE_IMAGE in images.env.
+      # Derived in ../.env from TEX_LIVE_IMAGE + TEX_LIVE_EXTRA_TAG:
+      # two releases (2026 default, 2025 selectable).
+      ALL_TEX_LIVE_DOCKER_IMAGES: ${ALL_TEX_LIVE_DOCKER_IMAGES}
+      ALL_TEX_LIVE_DOCKER_IMAGE_NAMES: TeXLive 2026, TeXLive 2025
+      # Default image for new projects. Derived in ../.env (2026 release).
+      TEX_LIVE_DOCKER_IMAGE: ${TEX_LIVE_DOCKER_IMAGE}
+      # Allow shell-escape in TeX documents (required by some packages).
+      # Default: unset. SECURITY: this lets documents run shell commands
+      # inside the compile sandbox container.
+      # TEX_COMPILER_EXTRA_FLAGS: unset
+      TEX_COMPILER_EXTRA_FLAGS: -shell-escape
+      # User inside the TeX Live image that runs the compile.
+      # Default: www-data
+      TEXLIVE_IMAGE_USER: www-data
+      # Per-compile wall-clock timeout in seconds. Default: 599 (via toolkit).
+      # COMPILE_TIMEOUT: 599
+      COMPILE_TIMEOUT: 599
+
+      # ---- available compile knobs (unused in this deployment) ----
+
+      # Default compiler for new projects. Default: pdflatex.
+      # DEFAULT_LATEX_COMPILER: pdflatex
+      # Skip version-history recovery when history writes fail. Default: false.
+      # DOC_VERSION_RECOVERY_SKIP_HISTORY_FAILURES: false
+
+      #############
+      ## Typst   ##
+      #############
+
+      ## Typst compiles (services/clsi-typst): sandbox each compile in a
+      ## sibling container of the standalone typst image (D21 sourcemap fork),
+      ## built by `make build-typst` in server-ce/ (typst-runtime stage).
+      ## www-data already reaches /var/run/docker.sock (dockeronhost group).
+      # Image name pinned in ../.env (TYPST_IMAGE).
+      TYPST_IMAGE: ${TYPST_IMAGE}
+      CLSI_TYPST_DOCKER_RUNNER: "true"
+      # User inside the Typst image. Default: unset (image default).
+      # TYPST_IMAGE_USER: www-data
+
+      ###########################################################################
+      #  DOCUMENT CONVERSION (pandoc import/export, png2pdf preview)
+      #  Docs: .../overleaf-toolkit/pandoc-import-and-export
+      #  Conversion runs in sibling containers spawned from the images pinned
+      #  in ../.env (PANDOC_IMAGE, PNG2PDF_IMAGE).
+      ###########################################################################
+
+      # Master switch for document conversions. Default: false; toolkit seed: true.
+      # ENABLE_CONVERSIONS: false
+      ENABLE_CONVERSIONS: true
+      ENABLE_PNG2PDF_CONVERSIONS: true
+      PNG2PDF_IMAGE: ${PNG2PDF_IMAGE}
+      ENABLE_PANDOC_CONVERSIONS: true
+      PANDOC_IMAGE: ${PANDOC_IMAGE}
+
+      # ---- available conversion knobs (unused in this deployment) ----
+
+      # PDF converter: pdftocairo-sandbox (default, our mode) | pdftocairo |
+      # weasyprint.
+      # CONVERTER: pdftocairo-sandbox
+
+      ###########################################################################
+      #  TEMPLATES
+      #  Docs: .../overleaf-toolkit/templates
+      #  Gallery of curated template projects. Categories are declared here;
+      #  the template projects themselves are published by the templates user.
+      ###########################################################################
+
+      # Show the template gallery (new-project dialog). Default: false.
+      # OVERLEAF_TEMPLATE_GALLERY: false
+      OVERLEAF_TEMPLATE_GALLERY: true
+      # Let any logged-in user publish templates. Default: false.
+      OVERLEAF_NON_ADMIN_CAN_PUBLISH_TEMPLATES: false
+      # Category keys shown in the gallery. Upstream default is a long list
+      # (academic-journal bibliography book calendar cv formal-letter homework
+      # newsletter poster presentation report thesis); we offer two.
+      # OVERLEAF_TEMPLATE_CATEGORIES: presentation thesis
+      OVERLEAF_TEMPLATE_CATEGORIES: presentation thesis
+
+      # Per-category display names/descriptions (key = category key, upper-case).
+      TEMPLATE_PRESENTATION_NAME: Presentations
+      TEMPLATE_PRESENTATION_DESCRIPTION: Templates for Beamer and other presentation formats, tailored for academic talks and lectures.
+
+      TEMPLATE_THESIS_NAME: Theses
+      TEMPLATE_THESIS_DESCRIPTION: Templates for writing theses and dissertations, following institutional formatting and citation guidelines.
+
+      TEMPLATE_ALL_NAME: All templates
+      TEMPLATE_ALL_DESCRIPTION: Browse a collection of all available LaTeX templates, categorized by document type, style, and purpose.
+
+      # ---- available template knobs (unused in this deployment) ----
+
+      # User ID that owns the template projects (required for the gallery:
+      # template projects are published from that user's file tree).
+      # Default: unset — templates are published by the admin user here.
+      # OVERLEAF_TEMPLATES_USER_ID: unset
+
+      ###########################################################################
+      #  INTEGRATIONS — linked file types, references, sync
+      #  Docs: .../overleaf-toolkit/integrations
+      ###########################################################################
+
+      # File types linkable from the editor. Upstream default:
+      # project_file,project_output_file,url — we add zotero + mendeley.
+      # ENABLED_LINKED_FILE_TYPES: project_file,project_output_file,url
+      ENABLED_LINKED_FILE_TYPES: project_file,project_output_file,url,zotero,mendeley
+
+      # Outbound policy for fetching URL-linked files (docs: integrations).
+      # Default: no restrictions beyond blocked private networks.
+      # OVERLEAF_LINKED_URL_OUTBOUND_PROXY: http://proxy.internal:3128
+      # OVERLEAF_LINKED_URL_ALLOWED_RESOURCES: unset
+      # OVERLEAF_LINKED_URL_BLOCKED_NETWORKS: 10.0.0.0/8
+
+      # Zotero reference import (SECRETs in ../.env).
+      ZOTERO_CLIENT_KEY: ${ZOTERO_CLIENT_KEY}
+      ZOTERO_CLIENT_SECRET: ${ZOTERO_CLIENT_SECRET}
+      # Encrypt stored Zotero tokens at rest (like the GitHub/WebDAV cipher
+      # passwords above). The module resolves
+      # ZOTERO_TOKEN_CIPHER_PASSWORD || TOKEN_CIPHER_PASSWORD; the dedicated
+      # var wins, so set it explicitly (../.env).
+      # ZOTERO_TOKEN_CIPHER_PASSWORD: unset
+      # ZOTERO_TOKEN_CIPHER_LABEL: unset
+      ZOTERO_TOKEN_CIPHER_PASSWORD: ${ZOTERO_TOKEN_CIPHER_PASSWORD}
+
+      # Mendeley reference import (SECRETs + callback URL in ../.env).
+      MENDELEY_CLIENT_ID: ${MENDELEY_CLIENT_ID}
+      MENDELEY_CLIENT_SECRET: ${MENDELEY_CLIENT_SECRET}
+      MENDELEY_CALLBACK_URL: ${MENDELEY_CALLBACK_URL}
+      # SECRET (../.env): encrypts stored Mendeley tokens at rest. If unset,
+      # the module auto-generates a key into the data volume
+      # (/var/lib/overleaf/data/.mendeley-cipher-key) — we keep it explicit.
+      MENDELEY_CIPHER_PASSWORD: ${MENDELEY_CIPHER_PASSWORD}
+
+      # GitHub project sync (SECRETs in ../.env). Default: false.
+      # GITHUB_SYNC_ENABLED: false
+      GITHUB_SYNC_ENABLED: true
+      GITHUB_SYNC_CLIENT_ID: ${GITHUB_SYNC_CLIENT_ID}
+      GITHUB_SYNC_CLIENT_SECRET: ${GITHUB_SYNC_CLIENT_SECRET}
+      # SECRET: encrypts stored GitHub tokens at rest (../.env).
+      GITHUB_TOKEN_CIPHER_PASSWORD: ${GITHUB_TOKEN_CIPHER_PASSWORD}
+
+      # GitLab project sync (services/web/modules/gitlab-sync). Off by default;
+      # see ../.env for the OAuth redirect URI + optional URL overrides.
+      # GITLAB_SYNC_ENABLED: false
+      GITLAB_SYNC_ENABLED: true
+      GITLAB_SYNC_CLIENT_ID: ${GITLAB_SYNC_CLIENT_ID}
+      GITLAB_SYNC_CLIENT_SECRET: ${GITLAB_SYNC_CLIENT_SECRET}
+      # SECRET: encrypts stored GitLab tokens at rest (../.env).
+      GITLAB_TOKEN_CIPHER_PASSWORD: ${GITLAB_TOKEN_CIPHER_PASSWORD}
+
+      # Gitea project sync (services/web/modules/gitea-sync). Same pattern;
+      # see ../.env for the OAuth redirect URI + optional URL overrides.
+      # GITEA_SYNC_ENABLED: false
+      GITEA_SYNC_ENABLED: true
+      GITEA_SYNC_CLIENT_ID: ${GITEA_SYNC_CLIENT_ID}
+      GITEA_SYNC_CLIENT_SECRET: ${GITEA_SYNC_CLIENT_SECRET}
+      # SECRET: encrypts stored Gitea tokens at rest (../.env).
+      GITEA_TOKEN_CIPHER_PASSWORD: ${GITEA_TOKEN_CIPHER_PASSWORD}
+
+      # ---- available GitHub-sync knobs (unused in this deployment) ----
+
+      # Point at GitHub Enterprise instead of github.com:
+      # GITHUB_SYNC_URL: https://github.example.com
+      # GITHUB_SYNC_API_URL: https://github.example.com/api/v3
+      # GITHUB_SYNC_GRAPHQL_URL: https://github.example.com/api/graphql
+      # GITHUB_SYNC_PROXY_URL: unset
+      # GITHUB_API_MAX_CONCURRENCY: unset
+
+      # WebDAV access (custom module). Default: false.
+      # WEBDAV_ENABLED: false
+      WEBDAV_ENABLED: true
+      # SECRET: encrypts WebDAV access tokens at rest (../.env).
+      WEBDAV_TOKEN_CIPHER_PASSWORD: ${WEBDAV_TOKEN_CIPHER_PASSWORD}
+      # Token-cipher key rotation support (previous key, for re-encryption):
+      # WEBDAV_TOKEN_CIPHER_PREVIOUS_PASSWORD: unset
+      # WEBDAV_TOKEN_CIPHER_PREVIOUS_LABEL: unset
+      # Mount path prefix exposed via WebDAV. Default: unset.
+      # WEBDAV_ROOT_PATH: unset
+
+      #############
+      ## Dropbox ##
+      #############
+
+      ## Dropbox project sync (services/web/modules/dropbox). The module only
+      ## loads when DROPBOX_ENABLED=true. Credentials live in ../.env;
+      ## redirect URI registered in the Dropbox console:
+      ## https://texpreview.neuro.uni-bremen.de/user/dropbox/oauth/callback
+
+      # Master switch. Default: false.
+      # DROPBOX_ENABLED: false
+      DROPBOX_ENABLED: ${DROPBOX_ENABLED}
+      # App key + name of the sync folder (Apps/<name> in Dropbox).
+      DROPBOX_APP_KEY: ${DROPBOX_APP_KEY}
+      DROPBOX_APP_NAME: ${DROPBOX_APP_NAME}
+      # SECRET (../.env): the app secret from the Dropbox console. Currently
+      # commented out there until the real secret replaces the access token
+      # that was entered by mistake — OAuth fails at token exchange until set.
+      DROPBOX_APP_SECRET: ${DROPBOX_APP_SECRET}
+      # SECRET (../.env): encrypts stored Dropbox tokens at rest. REQUIRED —
+      # the AccessTokenEncryptor is built at module import; the container
+      # crashes without it.
+      DROPBOX_TOKEN_CIPHER_PASSWORD: ${DROPBOX_TOKEN_CIPHER_PASSWORD}
+      # Third-party data store (TPDS) — the worker that actually talks to the
+      # Dropbox API. It is NOT a separate container: it ships inside this image
+      # as a runit service (server-ce/runit/third-party-datastore-overleaf) and
+      # starts automatically when DROPBOX_ENABLED=true, listening on
+      # 127.0.0.1:3002 — exactly the web module's default
+      # (http://${TPDS_HOST:-127.0.0.1}:3002), so no TPDS_HOST is needed.
+      # TPDS reads MONGO_URL/MONGO_HOST (NOT OVERLEAF_MONGO_URL) and
+      # WEB_API_USER/WEB_API_PASSWORD (basic auth for the web private API,
+      # used for the Dropbox -> Overleaf direction); both are wired below.
+      # Also unused-but-available:
+      # TPDS_QUEUE_CONCURRENCY: 4                  (parallel user drains)
+      # DROPBOX_TOKEN_CIPHER_LABEL: 2026.3-v3   (cipher key label)
+      # DROPBOX_SYNC_PROXY_URL: unset             (outbound proxy)
+      # DROPBOX_API_DOMAIN: unset                  (mock testing only)
+
+      # Mongo connection string for TPDS. TPDS reads MONGO_URL/MONGO_HOST,
+      # not OVERLEAF_MONGO_URL; without this it would try 127.0.0.1 and
+      # crash-loop under runit. Value mirrors OVERLEAF_MONGO_URL (../.env).
+      MONGO_URL: ${OVERLEAF_MONGO_URL}
+      # SECRETs (../.env): basic auth TPDS uses against the web private API.
+      # Web enables private-API auth only when both are set; TPDS reads the
+      # same two vars, so they always match.
+      WEB_API_USER: ${WEB_API_USER}
+      WEB_API_PASSWORD: ${WEB_API_PASSWORD}
+
+      #####################
+      ## Language Tool   ##
+      #####################
+
+      ## LanguageTool grammar check (services/web/modules/languagetool)
+      ## Requires the `languagetool` container reachable on the attached
+      ## `languagetools` network (see tools/languagetools_server_compose).
+      ## Picky level is the default on the client side.
+      # Default: false.
+      # LANGUAGE_TOOL_ENABLED: false
+      LANGUAGE_TOOL_ENABLED: true
+      LANGUAGE_TOOL_HOST: ${LANGUAGE_TOOL_HOST}
+      LANGUAGE_TOOL_PORT: ${LANGUAGE_TOOL_PORT}
+      # Full URL override instead of HOST+PORT. Default: unset.
+      # LANGUAGE_TOOL_URL: https://languagetool.example.com/v2
+
+      ###########################################################################
+      #  LLM BYO (bring-your-own LLM keys)
+      #  Custom module (services/web/modules/llm) of this build.
+      ###########################################################################
+
+      # LLM BYO (llm-byo build): enable the LLM module + per-user BYO provider rows
+      LLM_ENABLED: "true"
+      LLM_ALLOW_USER_SETTINGS: "true"
+      # SECRET (../.env): encrypts user-supplied LLM API keys at rest
+      # (AES-256-GCM, scrypt-derived). Without this the keys are stored
+      # plaintext in the users collection — see services/web/modules/llm.
+      LLM_KEY_SECRET: ${LLM_KEY_SECRET}
+
+      # ---- available LLM knobs (instance-wide defaults; unused here because
+      #      users bring their own keys via LLM_ALLOW_USER_SETTINGS) ----
+
+      # Instance-level provider defaults (would apply to users without BYO rows):
+      # LLM_API_URL: unset
+      # LLM_API_KEY: unset            # SECRET
+      # LLM_API_TYPE: unset            # e.g. openai | anthropic | ...
+      # LLM_MODEL_NAME: unset
+      # LLM_AVAILABLE_MODELS: unset
+      # LLM_ADMIN_SETTINGS_PATH: unset
+      # Per-user rate/usage limits:
+      # LLM_USER_DAILY_TOKENS: unset
+      # LLM_USER_RATE_PER_MINUTE: unset
+      # Review-feature tuning:
+      # LLM_REVIEW_CHARS_PER_TOKEN: unset
+      # LLM_REVIEW_GEN_TPS: unset
+      # LLM_REVIEW_MAX_PASSES: unset
+      # LLM_REVIEW_MAX_TOKENS: unset
+      # LLM_REVIEW_PREFILL_TPS: unset
+
+      ###########################################################################
+      #  INSTANCE STATS (custom module)
+      #  services/web/modules/instance-stats — daily admin-only snapshot of
+      #  usage/storage at /admin/instance-stats.
+      ###########################################################################
+
+      # Default: false.
+      # INSTANCE_STATS_ENABLED: false
+      INSTANCE_STATS_ENABLED: "true"
+
+      # ---- available instance-stats knobs (all at defaults) ----
+
+      # Retention of daily/fast snapshots, in days.
+      # INSTANCE_STATS_RETENTION_DAYS: 365
+      # INSTANCE_STATS_FAST_RETENTION_DAYS: 14
+      # Prometheus scrape integration (empty = disabled):
+      # INSTANCE_STATS_PROMETHEUS_URL: http://127.0.0.1:9090
+      # INSTANCE_STATS_PROMETHEUS_JOB: unset
+      # Instance-stats S3 history retention. Default: unset.
+      # INSTANCE_STATS_S3_HISTORY_DAYS: unset
+      # User-segmentation stats (per-user usage breakdown). Default: false.
+      # INSTANCE_STATS_USER_SEGMENTATION_ENABLED: false
+
+      ###########################################################################
+      #  LIMITS & MISC
+      #  Upload/compile size limits and remaining secrets.
+      ###########################################################################
+
+      # Max request body size for compile requests, in MB. Default: 7.
+      # COMPILE_BODY_SIZE_LIMIT_MB: 7
+      COMPILE_BODY_SIZE_LIMIT_MB: 50
+      # Max project size. Default: 50mb on most builds (restated for clarity).
+      COMPILE_SIZE_LIMIT: 50mb
+      # SECRET (../.env): signs invite/reset tokens.
+      OVERLEAF_INVITE_TOKEN_SECRET: ${OVERLEAF_INVITE_TOKEN_SECRET}
+
+      # ---- available limit/behaviour knobs (all unused in this deployment) ----
+
+      # Max upload size in MB (per file). Default: 50.
+      # MAX_UPLOAD_SIZE: 50
+      # Session cookie lifetime in seconds. Default: 1296000 (15 days).
+      # OVERLEAF_COOKIE_SESSION_LENGTH: 1296000
+      # Real-client-IP trust for the proxy chain. Default: unset; the toolkit
+      # sets loopback,172.16.0.0/12 when its own nginx is enabled.
+      # OVERLEAF_TRUSTED_PROXY_IPS: loopback,172.16.0.0/12
+      # Realtime chat (Overleaf Server Pro feature). Default: false = enabled.
+      # OVERLEAF_DISABLE_CHAT: false
+      # Allow anonymous read/write project sharing. Default: false.
+      # OVERLEAF_ALLOW_ANONYMOUS_READ_AND_WRITE_SHARING: false
+      # Extra file extensions treated as editable text in the editor.
+      # ADDITIONAL_TEXT_EXTENSIONS: unset
+      # ---- LaTeX user help (docs: .../adding-latex-user-help) ----
+      # Serve user help from an external wiki (e.g. proxy-learn).
+      # OVERLEAF_PROXY_LEARN: false
+      # WIKI_URL: https://wiki.example.com/latex
+      # WIKI_MAX_CACHE_AGE: 60
+
+      # SECRETs (../.env): token-at-rest cipher keys. WakaTime resolves
+      # WAKATIME_TOKEN_CIPHER_PASSWORD || TOKEN_CIPHER_PASSWORD; the generic
+      # one is also the Zotero fallback — both are set explicitly so no
+      # provider ever falls back to an auto-generated key file.
+      WAKATIME_TOKEN_CIPHER_PASSWORD: ${WAKATIME_TOKEN_CIPHER_PASSWORD}
+      TOKEN_CIPHER_PASSWORD: ${TOKEN_CIPHER_PASSWORD}
+
+networks:
+  # Created by ../0_create_network.sh; shared with nginx, git-bridge,
+  # mongo, redis, seaweedfs, languagetool, checkuser etc.
+  overleaf-network:
+    external: true

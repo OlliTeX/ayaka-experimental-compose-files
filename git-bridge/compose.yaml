@@ -1,0 +1,53 @@
+services:
+  git-bridge:
+    image: ${GIT_BRIDGE_IMAGE}
+    container_name: ${GIT_BRIDGE_HOST}
+    hostname: ${GIT_BRIDGE_HOST}
+    restart: always
+
+    volumes:
+        - ./data:/data/git-bridge
+
+    environment:
+        GIT_BRIDGE_API_BASE_URL: "http://${OVERLEAF_HOST}:${API_BASE_PORT}/api/v0/" 
+        GIT_BRIDGE_OAUTH2_SERVER: "http://${OVERLEAF_HOST}"
+        GIT_BRIDGE_POSTBACK_BASE_URL: "http://${GIT_BRIDGE_HOST}:${GIT_BRIDGE_PORT}"
+        GIT_BRIDGE_ROOT_DIR: "/data/git-bridge"
+        # --- Optional: swap unused git repos out to S3 when disk gets tight ---
+        # Off by default (the bridge logs "NoopSwapStore ... disabling swap job").
+        # The swap job moves repos that stayed unused below the low watermark
+        # to S3 and back on demand. Enable by setting these in ../.env and
+        # uncommenting the lines (docs: "Swapping projects to S3"):
+        #   GIT_BRIDGE_SWAPSTORE_TYPE=s3
+        #   GIT_BRIDGE_SWAPSTORE_AWS_ACCESS_KEY / _AWS_SECRET   (keys)
+        #   GIT_BRIDGE_SWAPSTORE_S3_BUCKET_NAME
+        #   GIT_BRIDGE_SWAPSTORE_AWS_REGION (empty for S3-compatible)
+        #   GIT_BRIDGE_SWAPSTORE_AWS_ENDPOINT  (e.g. http://s3:8333 — the
+        #     SeaweedFS gateway; buckets then addressed path-style)
+        #   GIT_BRIDGE_SWAPJOB_MIN_PROJECTS (default 50), _LOW_GIB (128),
+        #   _HIGH_GIB (256), _INTERVAL_MILLIS (3600000), _COMPRESSION_METHOD
+        # Not enabled here: the host has ample disk and the watermarks
+        # (128/256 GiB of git data) are far away. If ever enabled, point the
+        # endpoint at the SeaweedFS gateway (s3:8333 on this network) and
+        # create the bucket with ../0_create_s3_buckets.sh-style aws cli.
+        # --- Auth note: git clients authenticate as username "git" with a
+        # --- Personal Access Token (Account Settings in the UI); the
+        # --- account password is never accepted (by design).
+    user: root
+    command: ["/server-pro-start.sh"]
+
+    healthcheck:
+      # /status is git-bridge's liveness route (200 'ok'); the root path
+      # needs an Overleaf session (500) and /healthz wants auth (401).
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:${GIT_BRIDGE_PORT}/status >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+    networks:
+      - overleaf-network
+
+networks:
+  overleaf-network:
+    external: true

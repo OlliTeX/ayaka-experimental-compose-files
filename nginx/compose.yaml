@@ -1,0 +1,81 @@
+# =============================================================================
+#  nginx TLS proxy — container definition
+#
+#  Terminates HTTPS for the whole stack and reverse-proxies to the Overleaf web
+#  app on the shared `overleaf-network`. The config file itself is
+#  ./nginx.conf (mounted read-only); see the comments there for the settings.
+#
+#  CONVENTIONS (same as overleafserver/compose.yaml):
+#    - comment block above each setting explaining what it does
+#    - the upstream/toolkit DEFAULT shown as a commented-out example line
+#    - the active line below shows our value
+#    - secrets and derived values live in ../.env (single source of truth)
+# =============================================================================
+
+services:
+  nginx:
+    # Image tag pinned via NGINX_VERSION in ../.env; autoupdate_nginx.sh keeps
+    # it current by comparing image IDs and cycling the container.
+    image: nginx:${NGINX_VERSION}
+    container_name: nginx
+    hostname: nginx
+    # Auto-restart on crash and host reboot.
+    restart: always
+
+    volumes:
+      # The complete nginx config (events/http/server blocks) — replaces the
+      # image's default /etc/nginx/nginx.conf.
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      # ACME HTTP-01 webroot, written by ../certbot.sh and served on port 80.
+      # Shared with the host so certbot (running outside the container) can
+      # drop challenge files there.
+      - /var/www/acme:/var/www/acme:ro
+      # UB branding assets (static/ub/logo.svg), served under /ub/ and
+      # referenced by OVERLEAF_LOGIN_SUPPORT_TEXT in ../.env.
+      - ./static:/var/www/static
+
+      # TLS certificate + key, from the Let's Encrypt live directory on the
+      # host (paths in ../.env: SSL_CERT_FILE=fullchain, SSL_KEY_FILE=privkey).
+      # Mounted as /certs/ca.pem and /certs/key.pem, the names referenced by
+      # nginx.conf. Read-only.
+      # NOTE: in the old installation these two lines were commented out, so
+      # /certs/* did not exist in the container and nginx failed to start with
+      # "BIO_new_file() failed"; ../.env also had the two variable names
+      # swapped. Both are fixed now — keep them enabled.
+      - ${SSL_CERT_FILE}:/certs/ca.pem:ro
+      - ${SSL_KEY_FILE}:/certs/key.pem:ro
+
+    ports:
+      # Published on all interfaces, IPv4 + IPv6. Port 80 must stay reachable
+      # from the internet for the ACME HTTP-01 challenge used by certbot.sh.
+      - "0.0.0.0:443:443"
+      - "0.0.0.0:80:80"
+      - ":::443:443"
+      - ":::80:80"
+
+    environment:
+      # Worker tuning. The image's entrypoint substitutes these into its own
+      # template; our nginx.conf defines `events {}` without worker_connections,
+      # so NGINX_WORKER_CONNECTIONS has no effect here — kept for parity with
+      # the old installation and the toolkit seed.
+      NGINX_WORKER_PROCESSES: "4"
+      NGINX_WORKER_CONNECTIONS: "768"
+
+    networks:
+      - overleaf-network
+
+    healthcheck:
+      # TCP check on the plain-HTTP port. Note this only proves nginx is
+      # accepting connections on :80 — it does not verify TLS or that the
+      # upstream is healthy.
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 80 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+networks:
+  # Created by ../0_create_network.sh (subnet 172.30.0.0/24); shared with
+  # overleafserver, overleafmongo, overleafredis, git-bridge and seaweedfs.
+  overleaf-network:
+    external: true

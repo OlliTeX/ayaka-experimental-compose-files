@@ -1,0 +1,9 @@
+.env
+certbot.sh
+.pi
+
+*/data/
+*/log/
+*.log
+*/data_db/
+*/backup/

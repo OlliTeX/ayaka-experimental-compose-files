@@ -1,0 +1,30 @@
+services:
+  seaweedfs-master:
+    image: chrislusf/seaweedfs:${SEAWEEDFS_VERSION}
+    container_name: seaweedfs-master
+    hostname: seaweedfs-master
+    expose:
+      - "9333"
+      - "19333"
+      - "9327"   # native prometheus metrics (scraped in-network)
+    command: "master -ip=master -ip.bind=0.0.0.0 -metricsPort=9327"
+    volumes:
+      - ./data:/data
+    networks:
+      overleaf-network:
+        # classic seaweedfs names (master:9333 etc.) must resolve on the shared
+        # network while the container keeps its seaweedfs-* name.
+        aliases:
+          - master
+    restart: unless-stopped
+
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9333/cluster/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  overleaf-network:
+    external: true
