@@ -1,0 +1,31 @@
+/* =============================================================================
+ *  DEPLOYMENT-SIDE STOPGAP — library entry-card row clipping (cut "year")
+ *
+ *  Injected into every HTML response by ../nginx.conf (sub_filter </head>).
+ *
+ *  Problem: .bibtex-entry-card-row has a FIXED height (112px) in the product
+ *  stylesheet while its child .bibtex-entry-card is content-sized. With a
+ *  large Chrome font-size setting (root font 20px -> line boxes 30px) the card
+ *  content grows to ~141px, overflows the 112px row, and the NEXT row's opaque
+ *  white card paints over the overflowed strip — slicing the year line.
+ *  At the default 16px root font the card (114px) just fits, so the bug is
+ *  font-setting-dependent, i.e. invisible on some machines and visible on
+ *  others with identical OS/browser (owner report, 2026-12-17).
+ *
+ *  Fix shape: let the row size to its content. height:auto removes the fixed
+ *  box; max-height:none neutralises any clamp; flex-shrink:0 stops the list's
+ *  flex column from squashing rows; min-height keeps the old 112px visual floor
+ *  for short cards. !important beats the product sheet regardless of load order.
+ *
+ *  This is a DEPLOYMENT stopgap: the permanent fix (same rule, without
+ *  !important, in the product stylesheet) is queued with the code agent
+ *  (psintern). Once it lands in an image, this override is a no-op and can be
+ *  deleted; keep the file until then so image cycles never resurrect the cut.
+ * =========================================================================== */
+
+.bibtex-entry-card-row {
+    height: auto !important;
+    max-height: none !important;
+    min-height: 112px;
+    flex-shrink: 0 !important;
+}
